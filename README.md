@@ -8,7 +8,7 @@ your unread chats, a summary of any chat, or to block your calendar. It works **
 - Windows 10 or 11 (macOS and Linux work too: only the example paths differ)
 - **Python 3.10 or newer**: download from python.org, tick **Add python.exe to PATH**. A per-user install needs no admin rights.
 - **VS Code with GitHub Copilot** in Agent mode (or any other MCP client)
-- Only for your real chats and the automatic calendar: a Microsoft 365 account with Power Automate (standard connectors)
+- Power Automate is **optional**. Your real chats and calendar also work without it (see steps 6 and 7)
 
 ## 1. Get the files
 - On GitHub choose **Code, Download ZIP** and extract it, or run `git clone <repository address>`.
@@ -44,17 +44,28 @@ Ask Copilot:
 - `Use get_all_unread to summarise my unread messages.`
 - `Summarise the whole Weekly Standup Archive chat.`
 
-## 6. Use your own chats (optional)
-1. Build the export flow in Power Automate, following `flows/README.md` (start with its two-minute test).
-2. Run it, download the JSON files from OneDrive, and put them **directly** in the `exports` folder (no subfolders).
-3. Ask `Call list_teams_chats and show me the raw result.` It should now say `live exports`. No restart is needed.
-4. Set `MY_NAME` correctly, so mentions of you are found.
+## 6. Use your own chats (Power Automate not needed)
+Pick one route. The server reads whatever is in the `exports` folder and shows `live exports` once it has files.
 
-## 7. Block your calendar (optional)
-1. Ask: `Block my calendar as out of office from <start date> to <end date>.` You get a preview.
-2. Say yes. The assistant writes two files into the `commands` folder.
-3. **Fast route:** double-click the `.ics` file and Outlook adds the all-day event.
-   **Flow route:** upload the `.json` file to the OneDrive folder `MCPCommands` (flow steps in `flows/README.md`) and wait one to three minutes.
+**A. Direct from Teams (needs a client id).**
+1. Get a client id: an app registration (public client, delegated permission `Chat.Read`), or one your IT team approved. Steps are in `docs/CONFIGURATION.md`.
+2. Add `"GRAPH_CLIENT_ID": "paste-your-client-id-here"` to `env` in `.mcp.json`, and restart the server. Two new tools appear.
+3. Ask: `Call connect_teams.` It shows a code and a web address. Open the address, enter the code, and sign in.
+4. Ask: `Call sync_teams_chats.` Your chats and read state are saved into `exports`. Run it again whenever you want fresh data.
+   (Without Copilot: `python leave_assistant\teams_graph.py login`, then `python leave_assistant\teams_graph.py sync`.)
+5. If sign-in says approval is required, your organisation has not allowed you to consent to `Chat.Read`. Use B or C.
+
+**B. Paste a chat.** Copy a conversation from Teams and ask: `Import this chat as "Team Sync":` followed by the pasted text. Pasted chats have no read state, so nothing counts as unread.
+
+**C. Power Automate export (optional).** Build the export flow in `flows/README.md`, download its JSON files from OneDrive, and put them directly in `exports`.
+
+Then ask `Call list_teams_chats and show me the raw result.` and set `MY_NAME` correctly so mentions of you are found.
+
+## 7. Block your calendar (Power Automate not needed)
+Ask: `Block my calendar as out of office from <start date> to <end date>.` You get a preview. Say yes. Then:
+- **Direct in Outlook:** add `"CALENDAR_MODE": "outlook"` to `env`. The event is created in the Outlook desktop app on this PC (Windows, classic Outlook; the new Outlook app does not allow it). If that fails, it falls back to the file below.
+- **File:** the default. Two files appear in `commands`. Double-click the `.ics` and Outlook adds the all-day event.
+- **Power Automate (optional):** upload the `.json` to the OneDrive folder `MCPCommands` (flow steps in `flows/README.md`) and wait one to three minutes.
 
 ## Troubleshooting
 | What you see | What to do |
@@ -66,10 +77,12 @@ Ask Copilot:
 | Chat not found | Run `list_teams_chats` and use the name exactly as listed; one-to-one chats are named after both people |
 | Agent says it cannot connect to Teams | It only knows the chat files. Check `data_source` in the tool result |
 | Flow error "must be of type JSON ... octet-stream" | Use `base64ToString(body('Get_file_content')?['$content'])` in Parse JSON |
+| Sign-in says approval is required | Your organisation needs an admin to approve `Chat.Read`: use pasting (6B) or the export flow (6C) |
+| `No client id set` | Set `GRAPH_CLIENT_ID` in the MCP config `env` and restart the server |
 | Calendar request says `already_sent` | Delete `state\sent.json` to repeat the same dates |
 
 ## Privacy and cleanup
-Exports hold real conversations and the text you summarise goes to your AI model, so follow your organisation's data policy.
+Exports hold real conversations, and `state\\graph_token.json` holds your sign-in (a credential). Delete both when you finish. The text you summarise goes to your AI model, so follow your organisation's data policy.
 When you finish testing, delete the files in `exports` and `commands`, and the `state` and `pasted` folders if they exist.
 
 ## More
