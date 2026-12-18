@@ -14,6 +14,9 @@ import hashlib
 import json
 import pathlib
 
+import os
+import subprocess
+import sys
 import urllib.error
 import urllib.request
 
@@ -49,6 +52,31 @@ def _ics(payload, d1, d2):
     return "\r\n".join(lines) + "\r\n"
 
 
+_OL_BUSY = {"free": 0, "tentative": 1, "busy": 2, "oof": 3, "workingElsewhere": 4}   # Outlook's BusyStatus values
+_PS_OUTLOOK = ("$ErrorActionPreference='Stop'; $ol = New-Object -ComObject Outlook.Application; $a = $ol.CreateItem(1); "
+               "$c=[Globalization.CultureInfo]::InvariantCulture; $a.Subject=$env:BLOCK_SUBJECT; $a.AllDayEvent=$true; "
+               "$a.Start=[datetime]::ParseExact($env:BLOCK_START,'yyyy-MM-dd',$c); "
+               "$a.End=[datetime]::ParseExact($env:BLOCK_END,'yyyy-MM-dd',$c); "
+               "$a.BusyStatus=[int]$env:BLOCK_BUSY; $a.ReminderSet=$false; $a.Save()")
+
+
+def _outlook(payload, d1, d2):
+    """Create the event in the Outlook desktop app on this PC (Windows, classic Outlook). No flow, no account setup.
+    Returns (True, None) or (False, reason). Values travel as environment variables, never inside the command."""
+    if sys.platform != "win32":
+        return False, "Outlook direct mode only works on Windows"
+    env = {**os.environ, "BLOCK_SUBJECT": payload["label"], "BLOCK_START": d1.isoformat(),
+           "BLOCK_END": (d2 + datetime.timedelta(days=1)).isoformat(), "BLOCK_BUSY": str(_OL_BUSY[payload["show_as"]])}
+    try:
+        r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", _PS_OUTLOOK], env=env,
+                           capture_output=True, text=True, timeout=60, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return False, f"could not start PowerShell ({e.__class__.__name__})"
+    if r.returncode != 0:
+        return False, "classic Outlook could not be controlled (the new Outlook app does not allow it)"
+    return True, None
+
+
 def _card(payload):
     return {"type": "message", "attachments": [{
         "contentType": "application/vnd.microsoft.card.adaptive", "contentUrl": None,
@@ -56,7 +84,7 @@ def _card(payload):
                     "version": "1.2", "body": [{"type": "TextBlock", "text": json.dumps(payload)}]}}]}
 
 
-def request_block(start, end, label, confirm, flow_url, outbox, show_as="oof", now=None, queued=False, log_path=None):
+def request_block(start, end, label, confirm, flow_url, outbox, show_as="oof", now=None, queued=False, log_path=None, calendar_mode=""):
     try:
         d1, d2 = datetime.date.fromisoformat(str(start)), datetime.date.fromisoformat(str(end))
     except ValueError:
@@ -91,6 +119,15 @@ def request_block(start, end, label, confirm, flow_url, outbox, show_as="oof", n
             return {"status": "error", "error": f"The flow endpoint answered HTTP {status}.", "request": preview}
         mode, note = "sent_to_flow", f"Flow accepted the request (HTTP {status}). Confirmation arrives in Teams."
     else:
+        fallback_reason = None
+        if calendar_mode == "outlook":
+            ok, why = _outlook(payload, d1, d2)
+            if ok:
+                mode, note = "created_in_outlook", "The event was created in your Outlook calendar on this PC."
+                sent[fp] = now
+                log.write_text(json.dumps(sent, indent=1))
+                return {"status": mode, "request": preview, "note": note}
+            fallback_reason = why
         (outbox / f"block_{fp}.json").write_text(json.dumps(payload, indent=1))
         if queued:
             mode, note = "queued_for_flow", ("Command file written to the synced folder. OneDrive uploads it and the flow "
@@ -101,6 +138,8 @@ def request_block(start, end, label, confirm, flow_url, outbox, show_as="oof", n
             mode, note = "dry_run", (f"Saved block_{fp}.ics and block_{fp}.json in the commands folder. Double-click the "
                                      ".ics to add the event to Outlook, or upload the .json to the MCPCommands folder "
                                      "in OneDrive to let the calendar flow create it.")
+            if fallback_reason:
+                note = f"Could not create it directly ({fallback_reason}). " + note
     sent[fp] = now
     log.write_text(json.dumps(sent, indent=1))
     return {"status": mode, "request": preview, "note": note}

@@ -16,7 +16,7 @@ import os
 import time
 from pathlib import Path
 
-from . import calendar_bridge, insights
+from . import calendar_bridge, insights, teams_graph
 from . import teams_store as ts
 
 try:                      # voice is optional: without voice.py the server simply has no voice tools
@@ -57,6 +57,7 @@ def register(mcp, prefix=""):
     outbox = Path(os.environ.get("OUTBOX_DIR") or ROOT / "commands")
     sent_log = ROOT / "state" / "sent.json"
     flow_url = os.environ.get("FLOW_WEBHOOK_URL", "")
+    calendar_mode = os.environ.get("CALENDAR_MODE", "").strip().lower()      # "outlook" = create it in Outlook on this PC
     me = os.environ.get("MY_NAME", "Alex Morgan")
     if env_dir:                                   # explicit folder: read only that folder
         store = ts.TeamsStore(env_dir, pasted_dir)
@@ -102,6 +103,30 @@ def register(mcp, prefix=""):
             """Read a short text aloud on this computer (Windows only). Use it to read your own summary to the user."""
             return voice.speak(text)
 
+    if os.environ.get("GRAPH_CLIENT_ID"):         # direct Teams access is opt-in: it needs your own client id
+        graph = teams_graph.TeamsGraph(state_dir=ROOT / "state")
+        sync_dir = Path(env_dir) if env_dir else ROOT / "exports"
+
+        @mcp.tool(name=f"{prefix}connect_teams")
+        def connect_teams() -> dict:
+            """Start signing in to Teams directly (no Power Automate). Shows a code to enter at the web address,
+            then call sync_teams_chats."""
+            try:
+                return graph.start_login()
+            except teams_graph.GraphError as e:
+                return {"error": str(e)}
+
+        @mcp.tool(name=f"{prefix}sync_teams_chats")
+        def sync_teams_chats(max_chats: int = 20) -> dict:
+            """Download your latest Teams chats and read state into the exports folder. Read-only.
+            Run connect_teams first and finish the sign-in in the browser."""
+            try:
+                if not graph.finish_login():
+                    return {"signed_in": False, "message": "Still waiting: finish the sign-in in the browser, then call this again."}
+                return graph.sync(sync_dir, max(1, min(int(max_chats), 50)))
+            except teams_graph.GraphError as e:
+                return {"error": str(e)}
+
     @mcp.tool(name=f"{prefix}get_all_unread")
     def get_all_unread(max_chars: int = 12000, per_chat: int = 40) -> dict:
         """FASTEST way to summarise everything unread: all unread messages of all chats in ONE call,
@@ -141,7 +166,7 @@ def register(mcp, prefix=""):
         show_as: oof (Out of office, default), busy, free, tentative or workingElsewhere.
         First call returns a preview. Call again with confirm=true ONLY after the user agrees."""
         return calendar_bridge.request_block(start_date, end_date, label, confirm, flow_url, outbox, show_as,
-                                             queued=queued, log_path=sent_log)
+                                             queued=queued, log_path=sent_log, calendar_mode=calendar_mode)
 
     @mcp.prompt(name=f"{prefix}daily_brief")
     def daily_brief() -> str:
