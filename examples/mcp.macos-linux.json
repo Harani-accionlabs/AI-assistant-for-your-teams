@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "teams-assistant": {
+      "type": "stdio",
+      "command": "python3",
+      "args": ["/Users/YOU/AI-assistant-for-your-teams/leave_assistant/teams_server_lite.py"],
+      "env": { "MY_NAME": "YOUR NAME AS SHOWN IN TEAMS" },
+      "tools": ["*"]
+    }
+  }
+}
