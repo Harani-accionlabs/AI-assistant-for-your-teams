@@ -1,0 +1,7 @@
+[project]
+name = "teams-assistant-mcp"
+version = "1.1.0"
+description = "Read-only MCP server that triages and summarises your Microsoft Teams chats"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = []          # standard library only

@@ -1,23 +1,39 @@
 # Configuration, security and limits
 
-## Settings (all optional except your name)
-| Setting | Where | Default |
+## Settings (environment variables in the MCP config `env` block)
+| Setting | Default | Meaning |
 |---|---|---|
-| `MY_NAME` | `env` in the MCP config | `Alex Morgan` (set it to your name as Teams shows it, used to detect mentions) |
-| `TEAMS_EXPORT_DIR` | `env` | Not set: `exports/` when it holds `.json` files, otherwise `sample_exports/` |
-| `OUTBOX_DIR` | `env` | `commands/` |
-| `FLOW_WEBHOOK_URL` | `env` | Not set. Only for tenants that offer the Teams webhook trigger |
+| `MY_NAME` | none | Your name as Teams shows it (`First Last` or `Last, First`). Used to find mentions of you. Without it the answer carries a warning. (Chats synced directly also carry your id, and are matched on that.) |
+| `TEAMS_EXPORT_DIR` | not set | A folder to read instead of `exports/`. Not set: `exports/` when it holds `.json` files, otherwise the fictional `sample_exports/` |
+| `GRAPH_CLIENT_ID` | not set | Turns on direct sync (tools `connect_teams`, `sync_teams_chats`, `disconnect_teams`). See docs/ADMIN_CHECKLIST.md |
+| `GRAPH_TENANT` | `organizations` | Tenant for sign-in |
+| `TEAMS_ASSISTANT_HOME` | `~/.teams_assistant` | Where the sign-in token is stored (outside the repository) |
 
-The exports folder is checked on every call, so new files are picked up without restarting the server.
+## Chat file format (`exports/*.json`)
+```json
+{"exported_at": "2026-12-10T09:00:00Z",
+ "me": {"id": "<optional>", "displayName": "Jordan Rivera"},
+ "truncated": false,
+ "chat": {"id": "19:...", "topic": "Dev Sync", "chatType": "group",
+          "viewpoint": {"lastMessageReadDateTime": "2026-12-09T17:00:00Z"},
+          "members": [{"displayName": "Priya Nair"}]},
+ "messages": [{"id": "1", "messageType": "message", "createdDateTime": "2026-12-10T08:30:00Z",
+               "from": {"user": {"id": "u1", "displayName": "Priya Nair"}},
+               "body": {"contentType": "html", "content": "<p>Can you review this?</p>"},
+               "mentions": []}]}
+```
+`messages` may also be `{"value": [...]}` (Microsoft's shape). Without `viewpoint.lastMessageReadDateTime` the chat's read state is unknown and nothing is called unread.
 
-## Security
-- Read-only on chats; no passwords, keys or tokens anywhere in the code.
-- Chat text is untrusted data. Calendar changes need an explicit `confirm=true`, enforced by the server, and identical requests are never written twice.
-- Exports contain real conversations. They are git-ignored; never commit them, and delete them when you finish testing.
-- Chat text you ask the agent to summarise goes to the AI model behind your client. Follow your organisation's data policy.
+## Security (what the code does)
+- Read-only on chats. There are no tools that send, change or delete anything in Teams, mail or calendars.
+- Message text is untrusted: invisible and control characters are removed, image alt text is dropped, names and messages are length-capped, text blocks are fenced, and every result carries a warning not to follow instructions found in chats.
+  No wrapper makes an AI model perfectly safe: keep the client's tool-approval prompts switched on.
+- Direct sign-in asks only for `Chat.Read` and `offline_access`, sends the token only to `graph.microsoft.com`, and stores it in your profile folder, created with owner-only permissions where the system supports that. `logout` deletes it. It is a credential: treat it like a password.
+- Synced files keep only the fields used (no e-mail addresses, tenant ids or links). They still contain real conversations: `exports/` is git-ignored; never commit it.
+- A crafted file cannot claim to be newer than its modification time, and file size, message count, and cache size are capped.
 
 ## Limits
-- Unread status is a snapshot from the last export.
-- The OneDrive route takes one to three minutes (sync plus the flow's check).
-- The ranking is rule-based and can miss subtle urgency.
-- The calendar `.json` request is only acted on when the calendar flow exists in your account.
+- Unread state is a snapshot from the last sync or export. A chat with more messages than were saved is marked `truncated`, and its unread count may be too low.
+- The ranking is rule-based and only a hint: the AI should judge urgency from the messages.
+- Channels, mail, calendars and meeting recordings are not read.
+- The Microsoft code has been tested against a simulation, not a live tenant.

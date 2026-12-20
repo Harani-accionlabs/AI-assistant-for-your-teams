@@ -1,6 +1,6 @@
-"""Reads Teams chat exports (written by a Power Automate flow, or pasted by hand).
+"""Reads Teams chat exports (written by teams_graph.py, an export file, or pasted by hand).
 
-Pure Python, no network. Export files are UNTRUSTED text: they are size-checked and parsed
+Pure Python, no network. Export files are UNTRUSTED text: they are size-checked, sanitised and parsed
 defensively, and a bad file only produces a problem message, it never crashes the server.
 """
 import datetime
@@ -9,9 +9,13 @@ import hashlib
 import json
 import pathlib
 import re
+import unicodedata
 from html.parser import HTMLParser
 
 MAX_FILE_BYTES = 8 * 1024 * 1024
+MAX_MESSAGES = 5000          # per chat file
+MAX_TEXT = 4000              # characters kept per message
+MAX_NAME = 80                # characters kept per sender name
 UTC = datetime.timezone.utc
 SCOPES = ("unread", "read", "all")
 
@@ -21,6 +25,18 @@ class TeamsError(ValueError):
 
 
 # ----------------------------------------------------------------------------- text cleaning
+def sanitize(text, limit=MAX_TEXT):
+    """Remove invisible and control characters (zero-width, bidi, format characters) and cap the length."""
+    out = []
+    for ch in str(text or ""):
+        cat = unicodedata.category(ch)
+        if cat == "Cf" or (cat == "Cc" and ch not in "\n\t"):
+            continue
+        out.append(ch)
+    s = "".join(out)
+    return s[:limit]
+
+
 class _Text(HTMLParser):
     BLOCKS = {"p", "div", "br", "li", "tr", "blockquote", "h1", "h2", "h3", "h4", "h5", "h6"}
 
@@ -29,7 +45,6 @@ class _Text(HTMLParser):
         self.out, self.skip = [], 0
 
     def handle_starttag(self, tag, attrs):
-        a = dict(attrs)
         if tag in ("style", "script"):
             self.skip += 1
         elif tag in self.BLOCKS:
@@ -37,9 +52,9 @@ class _Text(HTMLParser):
         elif tag == "at":
             self.out.append("@")
         elif tag == "img":
-            self.out.append(f"[image: {a['alt']}]" if a.get("alt") else "[image]")
+            self.out.append("[image]")          # alt text is invisible in Teams, so it is never passed on
         elif tag == "emoji":
-            self.out.append(a.get("alt") or "")
+            self.out.append(dict(attrs).get("alt") or "")
         elif tag == "attachment":
             self.out.append("[attachment]")
 
@@ -66,10 +81,14 @@ def html_to_text(html):
     return clean("".join(parser.out))
 
 
+_TAG = re.compile(r"<[a-zA-Z/][^<>]{0,200}>")           # bounded: cannot be made slow by crafted input
+
+
 def parse_time(value):
     if not value:
         return None
-    s = re.sub(r"(\.\d{6})\d+", r"\1", str(value).strip().replace("Z", "+00:00"))
+    # Python 3.10 only accepts exactly 3 or 6 fractional digits: normalise to 6
+    s = re.sub(r"\.(\d+)", lambda m: "." + m.group(1)[:6].ljust(6, "0"), str(value).strip().replace("Z", "+00:00"), count=1)
     try:
         dt = datetime.datetime.fromisoformat(s)
     except ValueError:
@@ -91,7 +110,7 @@ def _sender(raw):
                  ("from",), ("sender",), ("author",)):
         v = _get(raw, *path)
         if isinstance(v, str) and v.strip():
-            return v.strip()
+            return sanitize(v.strip(), MAX_NAME)
     return "Unknown"
 
 
@@ -99,12 +118,23 @@ def _text(raw):
     body = raw.get("body")
     if isinstance(body, dict):
         content = str(body.get("content") or "")
-        return html_to_text(content) if str(body.get("contentType", "html")).lower() == "html" else clean(content)
+        html = str(body.get("contentType", "html")).lower() == "html"
+        return html_to_text(content) if html else clean(content)
     for key in ("html", "text", "content", "message", "body"):
         v = raw.get(key)
         if isinstance(v, str):
-            return html_to_text(v) if key == "html" or re.search(r"</?\w+[^>]*>", v) else clean(v)
+            return html_to_text(v) if key == "html" or "<" in v and _TAG.search(v) else clean(v)
     return ""
+
+
+def _mentions(raw):
+    """Microsoft's own list of who a message mentions (ids and names)."""
+    out = []
+    for m in raw.get("mentions") or []:
+        if isinstance(m, dict):
+            user = _get(m, "mentioned", "user") or {}
+            out.append({"id": str(user.get("id") or ""), "name": sanitize(m.get("mentionText") or user.get("displayName") or "", MAX_NAME)})
+    return out
 
 
 def normalize_message(raw):
@@ -116,10 +146,11 @@ def normalize_message(raw):
         return None
     if raw.get("deletedDateTime"):
         return None
-    text = _text(raw)
+    text = sanitize(_text(raw)).strip()
     if not text:
         return None
-    return {"id": str(raw.get("id") or ""), "from": _sender(raw), "text": text,
+    return {"id": str(raw.get("id") or ""), "from": _sender(raw), "from_id": str(_get(raw, "from", "user", "id") or ""),
+            "text": text, "mentions": _mentions(raw),
             "time": parse_time(raw.get("createdDateTime") or raw.get("time") or raw.get("created")
                                or raw.get("timestamp"))}
 
@@ -127,12 +158,13 @@ def normalize_message(raw):
 # ----------------------------------------------------------------------------- one export file
 def _members_name(chat):
     names = [m.get("displayName") for m in (chat.get("members") or []) if isinstance(m, dict) and m.get("displayName")]
-    return ", ".join(names[:4]) or None
+    return ", ".join(sanitize(n, MAX_NAME) for n in names[:4]) or None
 
 
 def load_export(path):
     p = pathlib.Path(path)
-    if p.stat().st_size > MAX_FILE_BYTES:
+    st = p.stat()
+    if st.st_size > MAX_FILE_BYTES:
         raise TeamsError(f"the file is larger than {MAX_FILE_BYTES // (1024 * 1024)} MB")
     try:
         data = json.loads(p.read_text(encoding="utf-8-sig"))
@@ -152,19 +184,24 @@ def load_export(path):
         raise TeamsError("no message list found (expected 'messages' or 'value')")
 
     chat_id = str(chat.get("id") or data.get("chat_id") or "") or f"file-{p.stem}"
-    name = chat.get("name") or chat.get("topic") or _members_name(chat) or data.get("name") or p.stem
+    name = sanitize(chat.get("name") or chat.get("topic") or _members_name(chat) or data.get("name") or p.stem, MAX_NAME)
     viewpoint = chat.get("viewpoint") if isinstance(chat.get("viewpoint"), dict) else {}
     last_read_raw = viewpoint.get("lastMessageReadDateTime") or chat.get("last_read") or data.get("last_read")
     last_read = parse_time(last_read_raw)
     if last_read is not None and last_read.year < 1990:          # Graph's "never read" marker
         last_read = None
-    exported = parse_time(data.get("exported_at")) or datetime.datetime.fromtimestamp(p.stat().st_mtime, UTC)
+    mtime = datetime.datetime.fromtimestamp(st.st_mtime, UTC)
+    claimed = parse_time(data.get("exported_at"))
+    exported = min(claimed, mtime) if claimed else mtime         # a file cannot claim to be newer than it is
 
-    messages = [m for m in map(normalize_message, raw_messages) if m]
+    messages = [m for m in map(normalize_message, raw_messages[:MAX_MESSAGES]) if m]
     messages.sort(key=lambda m: (m["time"] is None, m["time"] or datetime.datetime.min.replace(tzinfo=UTC)))
-    return {"id": chat_id, "key": hashlib.sha1(chat_id.encode()).hexdigest()[:8], "name": str(name),
+    me = data.get("me") if isinstance(data.get("me"), dict) else {}
+    return {"id": chat_id, "key": hashlib.sha1(chat_id.encode()).hexdigest()[:8], "name": name,
             "type": str(chat.get("chatType") or chat.get("type") or ""), "last_read": last_read,
             "read_known": last_read_raw is not None, "exported_at": exported, "messages": messages,
+            "truncated": bool(data.get("truncated")),
+            "me": {"id": str(me.get("id") or ""), "name": sanitize(me.get("displayName") or "", MAX_NAME)},
             "source": p.name}
 
 
@@ -183,6 +220,8 @@ class TeamsStore:
     def load(self):
         """Returns ({key: chat}, [problems]). The newest export of each chat wins."""
         chats, problems = {}, []
+        if len(self._cache) > 500:          # keep memory bounded
+            self._cache.clear()
         for d in self.dirs:
             if not d.is_dir():
                 continue
@@ -190,7 +229,7 @@ class TeamsStore:
                 try:
                     st = f.stat()
                 except OSError as e:
-                    problems.append(f"{f.name}: {e}")
+                    problems.append(f"{f.name}: {e.__class__.__name__}")
                     continue
                 sig = (st.st_mtime_ns, st.st_size)
                 hit = self._cache.get(str(f))
@@ -241,7 +280,7 @@ def tool_list_chats(store):
         last = last_activity(c)
         rows.append({"key": c["key"], "name": c["name"], "type": c["type"], "messages": len(c["messages"]),
                      "unread": sum(is_unread(c, m) for m in c["messages"]), "unread_known": c["read_known"],
-                     "last_message": last.isoformat() if last else None,
+                     "truncated": c["truncated"], "last_message": last.isoformat() if last else None,
                      "exported_at": c["exported_at"].isoformat()})
     return {"chats": rows, "problems": problems}
 
@@ -263,14 +302,14 @@ def tool_get_messages(store, chat, scope="all", limit=100, offset=0):
     chosen = [(m, u) for m, u in flagged if scope == "all" or (scope == "unread") == u]
     page = chosen[offset:offset + limit]
     return {"chat": found["name"], "key": found["key"], "scope": scope, "unread_known": found["read_known"],
-            "unread_total": sum(u for _, u in flagged), "chat_messages": len(flagged),
-            "exported_at": found["exported_at"].isoformat(), "total": len(chosen), "offset": offset,
-            "returned": len(page), "has_more": offset + limit < len(chosen),
+            "truncated": found["truncated"], "unread_total": sum(u for _, u in flagged),
+            "chat_messages": len(flagged), "exported_at": found["exported_at"].isoformat(), "total": len(chosen),
+            "offset": offset, "returned": len(page), "has_more": offset + limit < len(chosen),
             "messages": [{"time": m["time"].isoformat() if m["time"] else None, "from": m["from"],
                           "text": m["text"], "unread": u} for m, u in page]}
 
 
-# ----------------------------------------------------------------------------- pasted chats (no flow needed)
+# ----------------------------------------------------------------------------- pasted chats (no sync needed)
 _HEADER = re.compile(r"^(?P<name>[^\W\d_][\w .'\-]{0,60}?)\s+(?P<clock>\d{1,2}:\d{2}(?:\s?[AP]M)?)\s*$", re.I)
 _COLON = re.compile(r"^(?P<name>[^\W\d_][\w .'\-]{0,40}?):\s+(?P<text>\S.*)$")
 _DATE_LINE = re.compile(r"^(today|yesterday|monday|tuesday|wednesday|thursday|friday|saturday|sunday)$", re.I)
@@ -289,8 +328,19 @@ def _header_name(line):
 
 
 def parse_pasted(text):
-    """Understands Teams copy-paste ('Raktim Dey 9:15 AM' then the message) and 'Name: message' lines."""
-    lines = [ln.strip() for ln in str(text).splitlines() if ln.strip() and not _DATE_LINE.match(ln.strip())]
+    """Understands Teams copy-paste ('Raktim Dey 9:15 AM' then the message) and 'Name: message' lines.
+    A line such as 'Friday' is dropped only when it is a day separator (the next line starts a message),
+    never when it is somebody's reply."""
+    raw = [ln.strip() for ln in str(text).splitlines() if ln.strip()]
+    lines = []
+    for i, ln in enumerate(raw):
+        if _DATE_LINE.match(ln):
+            nxt = raw[i + 1] if i + 1 < len(raw) else ""
+            prev = raw[i - 1] if i > 0 else ""
+            is_separator = i == 0 or (bool(_header_name(nxt)) and not _header_name(prev))
+            if is_separator:
+                continue
+        lines.append(ln)
     names = [_header_name(ln) for ln in lines]
     out = []
     if any(names):
@@ -319,9 +369,10 @@ def save_pasted_chat(directory, name, text, now=None):
     if not messages:
         raise TeamsError("No messages were found in the pasted text.")
     slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-") or "chat"
-    path = pathlib.Path(directory) / f"pasted_{slug}.json"
+    digest = hashlib.sha1(name.encode("utf-8")).hexdigest()[:8]          # different names never share a file
+    path = pathlib.Path(directory) / f"pasted_{slug}_{digest}.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     data = {"type": "teams_chat", "exported_at": (now or datetime.datetime.now(UTC)).isoformat(),
-            "chat": {"id": f"pasted-{slug}", "name": name, "type": "pasted"}, "messages": messages}
+            "chat": {"id": f"pasted-{digest}", "name": name, "type": "pasted"}, "messages": messages}
     path.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
     return path

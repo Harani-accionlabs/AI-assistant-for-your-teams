@@ -1,89 +1,70 @@
-# Run the Teams Assistant on your own computer
+# Teams Assistant (MCP server)
 
-An AI assistant for Microsoft Teams, built as an MCP server. Ask your AI agent (Copilot in VS Code) for a daily brief of
-your unread chats, a summary of any chat, or to block your calendar. It works **without admin access** and needs
-**nothing to install except Python**. It starts on fictional sample chats, so you can try it before connecting anything.
+A **read-only** MCP server that lets an AI agent (for example Copilot in VS Code) show what is unread in your Microsoft Teams
+chats, find mentions and follow-ups, and summarise any chat. It cannot send messages and it does not touch mail or calendars.
+It uses only the Python standard library: nothing to `pip install`.
 
-## What you need
-- Windows 10 or 11 (macOS and Linux work too: only the example paths differ)
-- **Python 3.10 or newer**: download from python.org, tick **Add python.exe to PATH**. A per-user install needs no admin rights.
-- **VS Code with GitHub Copilot** in Agent mode (or any other MCP client)
-- Power Automate is **optional**. Your real chats and calendar also work without it (see steps 6 and 7)
+## What each feature needs (read this first)
 
-## 1. Get the files
-- On GitHub choose **Code, Download ZIP** and extract it, or run `git clone <repository address>`.
-- Put the folder at `C:\AI_assistant_test`, **outside OneDrive** (anything inside OneDrive uploads to that account).
-- You should now have `C:\AI_assistant_test\leave_assistant\teams_server_lite.py`.
+| You want | You need | Admin involved? |
+|---|---|---|
+| Try it on **fictional sample chats** | Python 3.10+ | No |
+| Summarise a chat you **paste in** | Python 3.10+ | No |
+| Use your **real Teams chats**, synced directly | An app registration with the `Chat.Read` permission, and an organisation that allows device-code sign-in | **Usually yes**: see [docs/ADMIN_CHECKLIST.md](docs/ADMIN_CHECKLIST.md) |
+| Use real chats from **export files** | Files in the format described in [docs/CONFIGURATION.md](docs/CONFIGURATION.md) (for example from the optional flow in `flows/`) | Depends on how you export |
 
-## 2. Check Python
+Out of the box the server shows the sample chats and says **SAMPLE DATA** in every answer. It has not been tested against a
+real Microsoft tenant: the Microsoft sign-in and download code is tested against a simulation only.
+
+## 1. Install Python
+Python 3.10 or newer from python.org (Windows: tick **Add python.exe to PATH**). Check: `python --version` (on macOS and Linux use `python3`).
+
+## 2. Get the files
+`git clone` this repository, or download the ZIP and extract it somewhere **outside OneDrive** (cloud-synced folders upload your chat files).
+
+## 3. Check it works
 ```
-python --version
+cd AI-assistant-for-your-teams
+python -m unittest discover -s tests
 ```
-It must print 3.10 or newer. If you see "Python was not found", install Python, then close and reopen VS Code and the terminal.
+The last line must say `OK`.
 
-## 3. Check the code (optional)
-```
-cd C:\AI_assistant_test
-python -m unittest tests.test_teams_assistant
-```
-The last line should be `OK`. Some tests are skipped if you have not installed optional packages. That is fine.
+## 4. Connect it to VS Code (Copilot Agent mode)
+1. Copy `examples/mcp.windows.json` (or `mcp.macos-linux.json`) to a file named `.mcp.json` in the repository folder.
+2. Edit it: put the **real full path** to `teams_server_lite.py` in `args`, and your name as Teams shows it in `MY_NAME`.
+   In JSON, Windows paths need doubled backslashes (`\\`).
+3. In VS Code open the repository folder, open the MCP servers list, and start **teams-assistant**.
+4. In Copilot Chat choose **Agent** mode and ask: `Give me my daily Teams brief.`
+   You should get the sample chats, labelled SAMPLE DATA.
 
-## 4. Connect it to VS Code
-1. Copy `examples\mcp.windows.json` to a new file named `.mcp.json` in `C:\AI_assistant_test` (note the dot).
-2. Open `.mcp.json` and set `MY_NAME` to your name as Teams shows it. If you used another folder, fix the path in `args`, keeping the doubled backslashes (`\\`).
-3. In VS Code choose **File, Open Folder** and open `C:\AI_assistant_test`.
-4. Open the MCP servers list, find **teams-assistant**, and start it. Its output should say `teams-assistant (no dependencies) starting`.
-5. Open Copilot Chat, switch to **Agent** mode, and check the tools list shows the seven tools.
+Use one config file only. `examples/vscode-mcp.json` is the alternative for `.vscode/mcp.json`. Both are git-ignored, because they hold your paths.
 
-Prefer the older file? `examples\vscode-mcp.json` goes in `.vscode\mcp.json`. For Claude Desktop use `examples\claude_desktop_config.json`.
-Use only one config file, or VS Code will see the server twice.
+## 5. Use your own chats
+**A. Paste a chat (no setup).** Copy a conversation from Teams and ask: `Import this chat as "Team Sync":` followed by the text. Pasted chats have no read state, so nothing counts as unread.
 
-## 5. Try it on the sample chats
-Ask Copilot:
-- `Give me my daily Teams brief.` (the answer says SAMPLE DATA)
-- `Use get_all_unread to summarise my unread messages.`
-- `Summarise the whole Weekly Standup Archive chat.`
+**B. Direct sync from Teams (needs approvals).** Complete [docs/ADMIN_CHECKLIST.md](docs/ADMIN_CHECKLIST.md) first, then add `"GRAPH_CLIENT_ID": "<the id you were given>"` to `env` and restart the server.
+Ask `Call connect_teams`, open the address it shows, enter the code, then ask `Call sync_teams_chats`. Your chats are saved into `exports/`.
+Terminal alternative: `python leave_assistant/teams_graph.py login`, then `sync`. When finished: `python leave_assistant/teams_graph.py logout`.
 
-## 6. Use your own chats (Power Automate not needed)
-Pick one route. The server reads whatever is in the `exports` folder and shows `live exports` once it has files.
+**C. Export files.** Put `.json` chat files directly in `exports/` (no subfolders). The format is in [docs/CONFIGURATION.md](docs/CONFIGURATION.md); `flows/README.md` shows one way to produce them.
 
-**A. Direct from Teams (needs a client id).**
-1. Get a client id: an app registration (public client, delegated permission `Chat.Read`), or one your IT team approved. Steps are in `docs/CONFIGURATION.md`.
-2. Add `"GRAPH_CLIENT_ID": "paste-your-client-id-here"` to `env` in `.mcp.json`, and restart the server. Two new tools appear.
-3. Ask: `Call connect_teams.` It shows a code and a web address. Open the address, enter the code, and sign in.
-4. Ask: `Call sync_teams_chats.` Your chats and read state are saved into `exports`. Run it again whenever you want fresh data.
-   (Without Copilot: `python leave_assistant\teams_graph.py login`, then `python leave_assistant\teams_graph.py sync`.)
-5. If sign-in says approval is required, your organisation has not allowed you to consent to `Chat.Read`. Use B or C.
-
-**B. Paste a chat.** Copy a conversation from Teams and ask: `Import this chat as "Team Sync":` followed by the pasted text. Pasted chats have no read state, so nothing counts as unread.
-
-**C. Power Automate export (optional).** Build the export flow in `flows/README.md`, download its JSON files from OneDrive, and put them directly in `exports`.
-
-Then ask `Call list_teams_chats and show me the raw result.` and set `MY_NAME` correctly so mentions of you are found.
-
-## 7. Block your calendar (Power Automate not needed)
-Ask: `Block my calendar as out of office from <start date> to <end date>.` You get a preview. Say yes. Then:
-- **Direct in Outlook:** add `"CALENDAR_MODE": "outlook"` to `env`. The event is created in the Outlook desktop app on this PC (Windows, classic Outlook; the new Outlook app does not allow it). If that fails, it falls back to the file below.
-- **File:** the default. Two files appear in `commands`. Double-click the `.ics` and Outlook adds the all-day event.
-- **Power Automate (optional):** upload the `.json` to the OneDrive folder `MCPCommands` (flow steps in `flows/README.md`) and wait one to three minutes.
+Once `exports/` has files the server uses them instead of the samples. Check with `Call list_teams_chats`: `data_source` says **live exports**.
 
 ## Troubleshooting
 | What you see | What to do |
 |---|---|
-| `Python was not found` | Install Python, tick Add to PATH, reopen VS Code |
-| Server log says `spawn ... ENOENT` | The `command` or path in `.mcp.json` is wrong: use `python` and the full path to `teams_server_lite.py` |
-| "Migrate MCP Server" notice | Use `.mcp.json` as in step 4, and remove the same server from `.vscode\mcp.json` |
-| Still says SAMPLE DATA | The `.json` files are in a subfolder or the wrong folder: put them directly in `exports` |
-| Chat not found | Run `list_teams_chats` and use the name exactly as listed; one-to-one chats are named after both people |
-| Agent says it cannot connect to Teams | It only knows the chat files. Check `data_source` in the tool result |
-| Flow error "must be of type JSON ... octet-stream" | Use `base64ToString(body('Get_file_content')?['$content'])` in Parse JSON |
-| Sign-in says approval is required | Your organisation needs an admin to approve `Chat.Read`: use pasting (6B) or the export flow (6C) |
-| `No client id set` | Set `GRAPH_CLIENT_ID` in the MCP config `env` and restart the server |
-| Calendar request says `already_sent` | Delete `state\sent.json` to repeat the same dates |
+| `Python was not found` | Install Python, reopen VS Code and the terminal |
+| Server log: `spawn ... ENOENT` | The `command` or the path in `.mcp.json` is wrong: use the full path to `teams_server_lite.py` |
+| "Migrate MCP Server" notice | Keep the server in `.mcp.json` only and remove it from `.vscode/mcp.json` |
+| Still SAMPLE DATA | Your `.json` files are in a subfolder: move them directly into `exports/` |
+| `MY_NAME is not set` warning | Set `MY_NAME` in the MCP config: mentions of you cannot be found without it |
+| `No client id set` | Set `GRAPH_CLIENT_ID` (step 5B) and restart |
+| Sign-in refused or `Chat.Read` error | Show the error text to your administrator: see docs/ADMIN_CHECKLIST.md |
+| A chat is marked `truncated` | Older messages were not saved, so its unread count may be too low |
 
-## Privacy and cleanup
-Exports hold real conversations, and `state\\graph_token.json` holds your sign-in (a credential). Delete both when you finish. The text you summarise goes to your AI model, so follow your organisation's data policy.
-When you finish testing, delete the files in `exports` and `commands`, and the `state` and `pasted` folders if they exist.
+## Privacy
+Chat text is sent to the AI model behind your client: follow your organisation's data policy. Exports hold real conversations
+(git-ignored; delete them when finished). The sign-in token is stored in your profile folder (`~/.teams_assistant/`), not in this repository. Run `logout` to delete it.
 
-## More
-`docs/ARCHITECTURE.md` how it works · `docs/TOOLS.md` the seven tools · `docs/CONFIGURATION.md` settings, security, limits · `flows/README.md` the two flows
+## Learn more
+[Architecture](docs/ARCHITECTURE.md) · [Tools](docs/TOOLS.md) · [Configuration, security and limits](docs/CONFIGURATION.md) · [Admin checklist](docs/ADMIN_CHECKLIST.md)
