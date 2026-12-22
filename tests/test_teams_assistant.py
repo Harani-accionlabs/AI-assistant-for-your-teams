@@ -41,13 +41,18 @@ def chat(msgs, me=None, read=None):
 
 
 class Startup(unittest.TestCase):              # F1, D2, E9
-    def test_server_starts_like_a_client_and_lists_six_tools(self):
+    def test_server_starts_like_a_client_and_lists_core_tools(self):
         d = sandbox()
         p, out = talk(d, [INIT, LIST, call(3, "triage_unread")])
         r = {x["id"]: x for x in out}
         self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertEqual({t["name"] for t in r[2]["result"]["tools"]},
-                         {"list_teams_chats", "triage_unread", "get_all_unread", "get_chat_messages", "prepare_chat_summary", "import_pasted_chat"})
+        names = {t["name"] for t in r[2]["result"]["tools"]}
+        self.assertTrue({
+            "list_teams_chats", "triage_unread", "get_all_unread", "get_chat_messages",
+            "prepare_chat_summary", "import_pasted_chat", "preview_send_message", "send_message",
+            "preview_schedule_meeting", "schedule_meeting", "update_meeting",
+            "preview_update_meeting", "cancel_meeting", "preview_cancel_meeting",
+        } <= names)
         data = json.loads(r[3]["result"]["content"][0]["text"])
         self.assertTrue(data["data_source"].startswith("SAMPLE DATA"))
         self.assertEqual((data["chats_with_unread"], data["warnings"]), (3, []))
@@ -57,14 +62,14 @@ class Startup(unittest.TestCase):              # F1, D2, E9
         (d / "leave_assistant" / "teams_graph.py").unlink()                 # missing or misnamed file
         p, out = talk(d, [INIT, LIST])
         self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertEqual(len([x for x in out if x["id"] == 2][0]["result"]["tools"]), 6)
+        self.assertEqual(len([x for x in out if x["id"] == 2][0]["result"]["tools"]), 14)
 
     def test_missing_graph_file_with_a_client_id_still_starts_the_core_server(self):
         d = sandbox()
         (d / "leave_assistant" / "teams_graph.py").unlink()
         p, out = talk(d, [INIT, LIST], {"GRAPH_CLIENT_ID": "x"})
         self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertEqual(len([x for x in out if x["id"] == 2][0]["result"]["tools"]), 6)
+        self.assertEqual(len([x for x in out if x["id"] == 2][0]["result"]["tools"]), 14)
         self.assertIn("switched off", p.stderr)
 
     def test_direct_tools_appear_only_with_a_client_id(self):

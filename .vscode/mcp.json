@@ -1,0 +1,14 @@
+{
+  "servers": {
+    "teams-assistant": {
+      "type": "stdio",
+      "command": "python",
+      "args": [
+        "C:\\Projects\\AI-assistant for your teams\\leave_assistant\\teams_server_lite.py"
+      ],
+      "env": {
+        "MY_NAME": "Chandra Prakesh"
+      }
+    }
+  }
+}

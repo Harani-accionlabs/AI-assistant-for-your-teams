@@ -5,14 +5,12 @@ and pick out mentions and follow-ups. The agent then writes the summaries, repli
 It uses only the Python standard library: nothing to `pip install`.
 
 ## What this version does, and what it does not
-**This version (Option 1) is read-only.** The server lists, reads, ranks and summarises chats. It has no tool that sends a message,
-schedules a meeting, or changes anything in Teams, mail or calendars. Replies and meeting recaps are *drafted* by the AI agent for you
-to read and send yourself.
+**Chat read tools are read-only.** The server lists, reads, ranks and summarises chats. Replies and meeting recaps can be drafted by
+the AI agent. **Action tools are opt-in:** preview tools and execute tools are registered, but execution requires a separately
+configured approved action executor. With no executor, confirmed execute calls return `ACTION_EXECUTOR_NOT_CONFIGURED`.
 
-**Option 2: action tools (not built, needs access I do not have).** Sending messages or scheduling meetings through this server needs
-write permissions in Microsoft 365 that only an administrator can approve (for example `ChatMessage.Send` and `Calendars.ReadWrite`;
-the administrator confirms the exact names). I do not have that access. With it, action tools can be added on top of this server
-without redesigning it, so the assistant can do the work directly. See [Option 2](#option-2-action-tools-needs-administrator-access) below.
+Sending messages or scheduling meetings needs write permissions or flow connections in Microsoft 365 that require
+administrator/tenant approval. The administrator confirms the exact permissions. See [Option 2](#option-2-action-tools-opt-in-executor-and-administrator-access) below.
 
 Your AI client may also have its own abilities (other connectors, or "computer use" that reads and clicks through the Teams and Outlook windows).
 Those belong to the client, not to this server. They depend on your environment, and they are not covered by this project's tests or safeguards.
@@ -110,14 +108,22 @@ You should get a short summary, and `list_teams_chats` should now show the chat.
 - "Draft a reply to <person> about <topic>. Do not send it." (the agent writes the draft; you send it)
 - "Write a recap of the <meeting chat name> chat with decisions and action items." (from the chat messages, not from a recording)
 
-## Option 2: action tools (needs administrator access)
-Not built, because it needs permissions I do not have. What it would take:
-1. **Administrator approval** of write permissions on the app registration, for example `ChatMessage.Send` (send a chat message) and `Calendars.ReadWrite` (create, update or cancel a meeting). The administrator confirms the exact names and whether users may consent themselves.
-2. **New tools** in this server (for example send a message, schedule a meeting), built with the safeguards a security review asked for:
-   a preview first, then a confirm step that needs a one-time token issued by the server for those exact contents; the client's own approval prompt on every action; limits on how many actions one session can take; a log of what was done; and no action ever triggered by text inside a chat.
-3. **A test in an approved tenant** before saying it works.
+## Option 2: action tools (opt-in executor and administrator access)
+The server exposes preview/confirmed action tool surfaces: `preview_send_message`, `send_message`,
+`preview_schedule_meeting`, `schedule_meeting`, `preview_update_meeting`, `update_meeting`,
+`preview_cancel_meeting`, and `cancel_meeting`. Execution is disabled until
+`TEAMS_ASSISTANT_ACTION_URL` is configured; confirmed actions are POSTed to an approved Power Automate
+flow, Microsoft Graph/365 action service, or other reviewed executor. Previews and confirmation tokens
+do not themselves perform any action.
 
-Without that access, there was a workaround: the server writes a request file to `MCPCommands`, and a Power Automate flow under your own sign-in carries it out. I removed it from this version because it was slow (one to three minutes), hard to make safe, and I decided not to automate calendar changes. With the proper permissions, actions can be done directly, which is simpler and faster to implement.
+A live deployment still needs:
+1. **Administrator approval** of the write permissions or flow connections required for Teams chat and calendar operations.
+2. **A reviewed action executor** that authenticates appropriately, applies idempotency, records audit logs, and handles failures.
+3. **Client approval and exact-action confirmation:** preview tools issue five-minute, one-time tokens bound to exact parameters.
+4. **Tests in an approved tenant** before saying the integration works.
+
+The old MCPCommands file workaround is not used. Exported chat text must never trigger an action; the
+user or client must make a separate explicit request.
 
 ## Troubleshooting
 | What you see | What to do |

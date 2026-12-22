@@ -8,6 +8,23 @@
 | `GRAPH_CLIENT_ID` | not set | Turns on direct sync (tools `connect_teams`, `sync_teams_chats`, `disconnect_teams`). See docs/ADMIN_CHECKLIST.md |
 | `GRAPH_TENANT` | `organizations` | Tenant for sign-in |
 | `TEAMS_ASSISTANT_HOME` | `~/.teams_assistant` | Where the sign-in token is stored (outside the repository) |
+| `TEAMS_ASSISTANT_ACTION_URL` | none | Approved HTTPS action-flow endpoint. Required for send/cancel/update/schedule tools to execute; previews work without it. |
+| `TEAMS_ASSISTANT_ACTION_TOKEN` | none | Optional bearer token sent to the action-flow endpoint. Store this in the MCP host secret/environment configuration, never in chat or exports. |
+
+## Action tools
+
+The server registers preview and execute tools for Teams messages and calendar meetings. Preview tools
+return a short-lived token bound to the exact action parameters. The execute tools require that token;
+tokens expire after five minutes and are one-time use.
+
+Action execution is opt-in. Set `TEAMS_ASSISTANT_ACTION_URL` to an approved Power Automate HTTP flow,
+Microsoft Graph/365 action service, or other reviewed executor. The server POSTs JSON containing `action`
+and the confirmed parameters. If the URL is absent, previews remain available and execution returns
+`ACTION_EXECUTOR_NOT_CONFIGURED`; the server never silently performs a UI action.
+
+The executor must authenticate appropriately, enforce the target tenant/account and permissions, apply
+idempotency for sends and meeting changes, return structured success/error results, and record audit logs.
+Exported chat text must never trigger an action; the user or client must make a separate explicit request.
 
 ## Chat file format (`exports/*.json`)
 ```json
@@ -25,7 +42,8 @@
 `messages` may also be `{"value": [...]}` (Microsoft's shape). Without `viewpoint.lastMessageReadDateTime` the chat's read state is unknown and nothing is called unread.
 
 ## Security (what the code does)
-- Read-only on chats. There are no tools that send, change or delete anything in Teams, mail or calendars.
+- Chat read tools are read-only. Sending/calendar tools are opt-in and execute only through a separately configured approved action executor.
+- Action tools are opt-in and execute only through `TEAMS_ASSISTANT_ACTION_URL` after exact preview confirmation.
 - Message text is untrusted: invisible and control characters are removed, image alt text is dropped, names and messages are length-capped, text blocks are fenced, and every result carries a warning not to follow instructions found in chats.
   No wrapper makes an AI model perfectly safe: keep the client's tool-approval prompts switched on.
 - Direct sign-in asks only for `Chat.Read` and `offline_access`, sends the token only to `graph.microsoft.com`, and stores it in your profile folder, created with owner-only permissions where the system supports that. `logout` deletes it. It is a credential: treat it like a password.

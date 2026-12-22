@@ -4,7 +4,7 @@
       "type": "stdio",
       "command": "python",
       "args": ["C:\\Users\\YOU\\AI-assistant-for-your-teams\\leave_assistant\\teams_server_lite.py"],
-      "env": { "MY_NAME": "YOUR NAME AS SHOWN IN TEAMS" },
+      "env": { "MY_NAME": "P Harani" },
       "tools": ["*"]
     }
   }
